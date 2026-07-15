@@ -40,6 +40,7 @@ import io.questdb.cairo.TableUtils;
 import io.questdb.cairo.TableWriter;
 import io.questdb.cairo.TxReader;
 import io.questdb.cairo.TxnScoreboardPool;
+import io.questdb.cairo.arr.DoubleArrayParser;
 import io.questdb.cairo.security.AllowAllSecurityContext;
 import io.questdb.cairo.sql.ExecutionCircuitBreaker;
 import io.questdb.cairo.sql.RecordMetadata;
@@ -869,6 +870,7 @@ public class CopyImportTask {
     }
 
     public class PhasePartitionImport {
+        private final DoubleArrayParser doubleArrayParser = new DoubleArrayParser();
         private final LongList importedRows = new LongList();
         private final LongList offsets = new LongList();
         private final StringSink tableNameSink = new StringSink();
@@ -1418,7 +1420,7 @@ public class CopyImportTask {
         ) throws TextException {
             TypeAdapter type = this.types.getQuick(fieldIndex);
             try {
-                type.write(w, fieldIndex, dus, utf16Sink, utf8Sink, decimal256);
+                type.write(w, fieldIndex, dus, utf16Sink, utf8Sink, decimal256, doubleArrayParser);
             } catch (NumericException | Utf8Exception | ImplicitCastException ignore) {
                 errors++;
                 logError(offset, fieldIndex, dus);

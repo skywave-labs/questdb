@@ -25,6 +25,7 @@
 package io.questdb.cutlass.text.types;
 
 import io.questdb.cairo.TableWriter;
+import io.questdb.cairo.arr.DoubleArrayParser;
 import io.questdb.std.Decimal256;
 import io.questdb.std.str.DirectUtf16Sink;
 import io.questdb.std.str.DirectUtf8Sequence;
@@ -44,5 +45,17 @@ public interface TypeAdapter {
 
     default void write(TableWriter.Row row, int column, DirectUtf8Sequence value, DirectUtf16Sink utf16Sink, DirectUtf8Sink utf8Sink, Decimal256 decimal256) throws Exception {
         write(row, column, value);
+    }
+
+    default void write(
+            TableWriter.Row row,
+            int column,
+            DirectUtf8Sequence value,
+            DirectUtf16Sink utf16Sink,
+            DirectUtf8Sink utf8Sink,
+            Decimal256 decimal256,
+            DoubleArrayParser arrayParser
+    ) throws Exception {
+        write(row, column, value, utf16Sink, utf8Sink, decimal256);
     }
 }

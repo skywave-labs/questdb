@@ -27,14 +27,18 @@ package io.questdb.cairo.arr;
 import io.questdb.cairo.ColumnType;
 import io.questdb.cairo.vm.api.MemoryA;
 import io.questdb.std.DoubleList;
+import io.questdb.std.IntList;
 import io.questdb.std.Numbers;
 import io.questdb.std.NumericException;
 
 public final class DoubleArrayParser extends MutableArray implements FlatArrayView {
-    private static final int STATE_IDLE = 0;
-    private static final int STATE_IN_NUMBER = 2;
-    private static final int STATE_IN_QUOTE = 1;
+    private static final int ELEMENT_KIND_ARRAY = 2;
+    private static final int ELEMENT_KIND_SCALAR = 1;
+    private static final int ELEMENT_KIND_UNKNOWN = 0;
+
+    private final IntList elementKinds = new IntList();
     private final DoubleList values = new DoubleList();
+    private boolean allowNullElements;
 
     public DoubleArrayParser() {
         this.flatView = this;
@@ -67,10 +71,21 @@ public final class DoubleArrayParser extends MutableArray implements FlatArrayVi
     }
 
     public void of(CharSequence input, int expectedDimCount) {
+        of(input, expectedDimCount, false);
+    }
+
+    public void of(CharSequence input, int expectedDimCount, boolean allowNullElements) {
         values.clear();
         shape.clear();
         strides.clear();
+        elementKinds.clear();
         flatViewLength = 0;
+        flatViewOffset = 0;
+        type = ColumnType.UNDEFINED;
+        this.allowNullElements = allowNullElements;
+        if (expectedDimCount != -1 && (expectedDimCount < 1 || expectedDimCount > ColumnType.ARRAY_NDIMS_LIMIT)) {
+            throw new IllegalArgumentException("expected dimension count out of range [expected=" + expectedDimCount + ']');
+        }
         if (input == null) {
             type = ColumnType.NULL;
             return;
@@ -93,6 +108,16 @@ public final class DoubleArrayParser extends MutableArray implements FlatArrayVi
                 throw new IllegalArgumentException("expected " + expectedDimCount + " dimensions, got " + shape.size());
             }
         }
+
+        long cardinality = 1;
+        for (int i = 0, n = shape.size(); i < n; i++) {
+            cardinality *= shape.getQuick(i);
+        }
+        if (cardinality != values.size()) {
+            throw new IllegalArgumentException("array shape does not match element count [shape=" + shape +
+                    ", elementCount=" + values.size() + ']');
+        }
+
         type = ColumnType.encodeArrayType(ColumnType.DOUBLE, shape.size());
         resetToDefaultStrides();
     }
@@ -100,110 +125,200 @@ public final class DoubleArrayParser extends MutableArray implements FlatArrayVi
     private void parse(CharSequence input) {
         assert strides.size() == 0;
 
-        int numberStart = -1;
-        int state = STATE_IDLE;
+        final int inputLength = input.length();
+        int position = skipWhitespace(input, 0);
+        if (position == inputLength) {
+            throw invalidArray(position, "array expected");
+        }
 
-        for (int position = 0; position < input.length(); position++) {
-            char c = input.charAt(position);
+        final char open = input.charAt(position);
+        final char close;
+        if (open == '[') {
+            close = ']';
+        } else if (open == '{') {
+            close = '}';
+        } else {
+            throw invalidArray(position, "array must start with '[' or '{'");
+        }
 
-            if (c == '"') {
-                if (state == STATE_IN_QUOTE) {
-                    parseAndAddNumber(input, numberStart, position);
-                    state = STATE_IDLE;
-                } else {
-                    numberStart = position + 1;
-                    state = STATE_IN_QUOTE;
-                }
-                continue;
+        position = parseArray(input, position, 0, open, close);
+        position = skipWhitespace(input, position);
+        if (position != inputLength) {
+            throw invalidArray(position, "unexpected trailing content");
+        }
+    }
+
+    private static IllegalArgumentException invalidArray(int position, String message) {
+        return new IllegalArgumentException(message + " [position=" + position + ']');
+    }
+
+    private static boolean isArrayDelimiter(char c) {
+        return c == '[' || c == ']' || c == '{' || c == '}';
+    }
+
+    private static boolean isNull(CharSequence input, int lo, int hi) {
+        return hi - lo == 4
+                && (input.charAt(lo) | 32) == 'n'
+                && (input.charAt(lo + 1) | 32) == 'u'
+                && (input.charAt(lo + 2) | 32) == 'l'
+                && (input.charAt(lo + 3) | 32) == 'l';
+    }
+
+    private static boolean isWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    }
+
+    private static int skipWhitespace(CharSequence input, int position) {
+        final int n = input.length();
+        while (position < n && isWhitespace(input.charAt(position))) {
+            position++;
+        }
+        return position;
+    }
+
+    private void parseAndAddNumber(CharSequence input, int lo, int hi, boolean quoted) {
+        while (lo < hi && isWhitespace(input.charAt(lo))) {
+            lo++;
+        }
+        while (hi > lo && isWhitespace(input.charAt(hi - 1))) {
+            hi--;
+        }
+        if (lo == hi) {
+            throw invalidArray(lo, "number expected");
+        }
+
+        if (!quoted && isNull(input, lo, hi)) {
+            if (!allowNullElements) {
+                throw invalidArray(lo, "NULL is not supported in arrays");
             }
-
-            if (state == STATE_IN_QUOTE) {
-                continue;
-            }
-
-            switch (c) {
-                case '[':
-                    // fallthrough
-                case '{': {
-                    strides.add(0);
-                    break;
-                }
-                case ']':
-                    // fallthrough
-                case '}': {
-                    if (state == STATE_IN_NUMBER) {
-                        parseAndAddNumber(input, numberStart, position);
-                        state = STATE_IDLE;
-                    }
-                    int depth = strides.size() - 1;
-                    if (depth > 0) {
-                        strides.increment(depth - 1);
-                    }
-
-                    int currentCount = strides.getQuick(depth);
-                    updateShapeInfo(depth, currentCount, position);
-                    strides.removeIndex(depth);
-                    break;
-                }
-                case ',': {
-                    if (state == STATE_IN_NUMBER) {
-                        parseAndAddNumber(input, numberStart, position);
-                        state = STATE_IDLE;
-                    }
-                    break;
-                }
-                // Skip whitespace. {\r{1,2.0}, {3.1,\n0.4}} is a legal input
-                case ' ':
-                case '\t':
-                case '\n':
-                case '\r':
-                    break;
-
-                default:
-                    if (state != STATE_IN_NUMBER) {
-                        numberStart = position;
-                        state = STATE_IN_NUMBER;
-                    }
+            values.add(Double.NaN);
+        } else {
+            try {
+                values.add(Numbers.parseDouble(input, lo, hi - lo));
+            } catch (NumericException e) {
+                throw new IllegalArgumentException("invalid number format [position=" + lo + ']', e);
             }
         }
     }
 
-    private void parseAndAddNumber(CharSequence input, int numberStart, int i) {
-        int len = i - numberStart;
-        if (len == 4
-                && (input.charAt(numberStart) | 32) == 'n'
-                && (input.charAt(numberStart + 1) | 32) == 'u'
-                && (input.charAt(numberStart + 2) | 32) == 'l'
-                && (input.charAt(numberStart + 3) | 32) == 'l') {
-            throw new IllegalArgumentException("NULL is not supported in arrays");
-        } else {
-            try {
-                values.add(Numbers.parseDouble(input, numberStart, len));
-            } catch (NumericException e) {
-                throw new IllegalArgumentException("Invalid number format at position " + numberStart, e);
-            }
+    private int parseArray(CharSequence input, int position, int depth, char open, char close) {
+        if (depth >= ColumnType.ARRAY_NDIMS_LIMIT) {
+            throw invalidArray(position, "array has too many dimensions");
         }
-        strides.increment(strides.size() - 1);
-        flatViewLength++;
+        if (input.charAt(position) != open) {
+            throw invalidArray(position, "mixed array delimiters");
+        }
+
+        final int inputLength = input.length();
+        int currentCount = 0;
+        position = skipWhitespace(input, position + 1);
+        if (position >= inputLength) {
+            throw invalidArray(position, "unterminated array");
+        }
+        if (input.charAt(position) == close) {
+            updateShapeInfo(depth, 0, position);
+            return position + 1;
+        }
+
+        while (true) {
+            if (position >= inputLength) {
+                throw invalidArray(position, "unterminated array");
+            }
+
+            final char c = input.charAt(position);
+            if (c == open) {
+                updateElementKind(depth, ELEMENT_KIND_ARRAY, position);
+                position = parseArray(input, position, depth + 1, open, close);
+            } else if (c == '[' || c == '{') {
+                throw invalidArray(position, "mixed array delimiters");
+            } else if (c == ',' || c == close) {
+                throw invalidArray(position, "array element expected");
+            } else if (c == ']' || c == '}') {
+                throw invalidArray(position, "mismatched array delimiter");
+            } else {
+                updateElementKind(depth, ELEMENT_KIND_SCALAR, position);
+                position = parseNumber(input, position);
+            }
+            currentCount++;
+
+            position = skipWhitespace(input, position);
+            if (position >= inputLength) {
+                throw invalidArray(position, "unterminated array");
+            }
+
+            final char separator = input.charAt(position);
+            if (separator == ',') {
+                position = skipWhitespace(input, position + 1);
+                if (position >= inputLength) {
+                    throw invalidArray(position, "array element expected");
+                }
+                final char next = input.charAt(position);
+                if (next == ',' || next == close) {
+                    throw invalidArray(position, "array element expected");
+                }
+                continue;
+            }
+            if (separator == close) {
+                updateShapeInfo(depth, currentCount, position);
+                return position + 1;
+            }
+            if (isArrayDelimiter(separator)) {
+                throw invalidArray(position, "mismatched or mixed array delimiter");
+            }
+            throw invalidArray(position, "expected ',' or '" + close + "'");
+        }
+    }
+
+    private int parseNumber(CharSequence input, int position) {
+        final int inputLength = input.length();
+        if (input.charAt(position) == '"') {
+            final int numberStart = ++position;
+            while (position < inputLength && input.charAt(position) != '"') {
+                position++;
+            }
+            if (position == inputLength) {
+                throw invalidArray(position, "unterminated quoted number");
+            }
+            parseAndAddNumber(input, numberStart, position, true);
+            return position + 1;
+        }
+
+        final int numberStart = position;
+        while (position < inputLength) {
+            final char c = input.charAt(position);
+            if (c == ',' || isArrayDelimiter(c)) {
+                break;
+            }
+            position++;
+        }
+        parseAndAddNumber(input, numberStart, position, false);
+        return position;
+    }
+
+    private void updateElementKind(int depth, int kind, int position) {
+        while (elementKinds.size() <= depth) {
+            elementKinds.add(ELEMENT_KIND_UNKNOWN);
+        }
+        final int observedKind = elementKinds.getQuick(depth);
+        if (observedKind == ELEMENT_KIND_UNKNOWN) {
+            elementKinds.setQuick(depth, kind);
+        } else if (observedKind != kind) {
+            throw invalidArray(position, "cannot mix scalar and sub-array elements at the same depth");
+        }
     }
 
     private void updateShapeInfo(int depth, int currentCount, int position) {
-        if (shape.size() <= depth) {
-            for (int i = shape.size(); i < depth; i++) {
-                shape.add(0);
-            }
-            shape.add(currentCount);
-        } else {
-            int alreadyObservedCount = shape.getQuick(depth);
-            if (alreadyObservedCount == 0) {
-                // first time we see this dimension
-                shape.setQuick(depth, currentCount);
-            } else if (currentCount != alreadyObservedCount) {
-                throw new IllegalArgumentException("element counts in sub-arrays don't match [depth=" + depth +
-                        ", currentCount=" + currentCount +
-                        ", alreadyObservedCount=" + alreadyObservedCount +
-                        ", position=" + position + "]");
-            }
+        while (shape.size() <= depth) {
+            shape.add(-1);
+        }
+        final int alreadyObservedCount = shape.getQuick(depth);
+        if (alreadyObservedCount == -1) {
+            shape.setQuick(depth, currentCount);
+        } else if (currentCount != alreadyObservedCount) {
+            throw new IllegalArgumentException("element counts in sub-arrays don't match [depth=" + depth +
+                    ", currentCount=" + currentCount +
+                    ", alreadyObservedCount=" + alreadyObservedCount +
+                    ", position=" + position + "]");
         }
     }
 }

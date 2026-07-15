@@ -161,13 +161,21 @@ public class TypeManagerTest extends AbstractTest {
         File configFile = new File(root, "text_loader.json");
         TestUtils.writeStringToFile(configFile, "{\n}\n");
         TypeManager typeManager = createTypeManager("/text_loader.json");
-        Assert.assertEquals("[CHAR,INT,LONG,DOUBLE,BOOLEAN,LONG256,UUID,IPv4,DECIMAL(18,3)]", typeManager.getAllAdapters().toString());
+        Assert.assertEquals("[CHAR,INT,LONG,DOUBLE,DOUBLE[],BOOLEAN,LONG256,UUID,IPv4,DECIMAL(18,3)]", typeManager.getAllAdapters().toString());
     }
 
     @Test
     public void testEmpty() throws JsonException {
         TypeManager typeManager = createTypeManager("/textloader/types/empty.json");
-        Assert.assertEquals("[CHAR,INT,LONG,DOUBLE,BOOLEAN,LONG256,UUID,IPv4,DECIMAL(18,3)]", typeManager.getAllAdapters().toString());
+        Assert.assertEquals("[CHAR,INT,LONG,DOUBLE,DOUBLE[],BOOLEAN,LONG256,UUID,IPv4,DECIMAL(18,3)]", typeManager.getAllAdapters().toString());
+    }
+
+    @Test
+    public void testGetDoubleArrayAdapter() {
+        TypeManager typeManager = new TypeManager(new DefaultTextConfiguration(), utf16Sink, utf8Sink, decimal256);
+        final int doubleArray2d = ColumnType.encodeArrayType(ColumnType.DOUBLE, 2);
+        Assert.assertEquals(doubleArray2d, typeManager.getTypeAdapter(doubleArray2d).getType());
+        Assert.assertEquals(ColumnType.encodeArrayType(ColumnType.DOUBLE, 1), typeManager.getTypeAdapter(ColumnType.ARRAY).getType());
     }
 
     @Test
@@ -191,11 +199,16 @@ public class TypeManagerTest extends AbstractTest {
     }
 
     @Test
+    public void testIllegalMethodParameterUnsupportedArray() {
+        testIllegalParameterForGetTypeAdapter(ColumnType.encodeArrayType(ColumnType.VARCHAR, 1, false));
+    }
+
+    @Test
     public void testNonDefaultFileName() throws JsonException, IOException {
         File configFile = new File(root, "my_awesome_text_loader.json");
         TestUtils.writeStringToFile(configFile, "{\n}\n");
         TypeManager typeManager = createTypeManager("/my_awesome_text_loader.json");
-        Assert.assertEquals("[CHAR,INT,LONG,DOUBLE,BOOLEAN,LONG256,UUID,IPv4,DECIMAL(18,3)]", typeManager.getAllAdapters().toString());
+        Assert.assertEquals("[CHAR,INT,LONG,DOUBLE,DOUBLE[],BOOLEAN,LONG256,UUID,IPv4,DECIMAL(18,3)]", typeManager.getAllAdapters().toString());
     }
 
     @Test

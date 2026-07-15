@@ -47,7 +47,39 @@ public class DoubleArrayParserTest extends AbstractTest {
             Assert.assertEquals(1, parser.getDimLen(0));
             Assert.assertEquals(0, parser.length());
             Assert.assertEquals(0, parser.getFlatViewLength());
+
+            parser.of("[]", 3);
+            Assert.assertEquals(3, parser.getDimCount());
+            Assert.assertEquals(0, parser.getDimLen(0));
+            Assert.assertEquals(0, parser.getDimLen(1));
+            Assert.assertEquals(0, parser.getDimLen(2));
+
+            parser.of("[[]]", 3);
+            Assert.assertEquals(3, parser.getDimCount());
+            Assert.assertEquals(1, parser.getDimLen(0));
+            Assert.assertEquals(0, parser.getDimLen(1));
+            Assert.assertEquals(0, parser.getDimLen(2));
         }
+    }
+
+    @Test
+    public void testExpectedDimensionCount() {
+        assertInvalid("[]", 0);
+        assertInvalid("[]", ColumnType.ARRAY_NDIMS_LIMIT + 1);
+        assertInvalid("[[]]", 1);
+        assertInvalid("[[1]]", 3);
+    }
+
+    @Test
+    public void testFullInputMustBeAnArray() {
+        assertInvalid("");
+        assertInvalid(" \t\r\n ");
+        assertInvalid("1");
+        assertInvalid("x[1]");
+        assertInvalid("[1]x");
+        assertInvalid("[1][2]");
+        assertInvalid("[1");
+        assertInvalid("1]");
     }
 
     @Test
@@ -65,6 +97,46 @@ public class DoubleArrayParserTest extends AbstractTest {
     }
 
     @Test
+    public void testMalformedSeparators() {
+        assertInvalid("[,1]");
+        assertInvalid("[1,]");
+        assertInvalid("[1,,2]");
+        assertInvalid("[1 2]");
+        assertInvalid("[\"1\"\"2\"]");
+        assertInvalid("[\"1\"2]");
+        assertInvalid("[\"1]");
+    }
+
+    @Test
+    public void testMixedDelimiterFamilies() {
+        assertInvalid("[1,2}");
+        assertInvalid("{1,2]");
+        assertInvalid("[{1,2}]");
+        assertInvalid("{[1,2]}");
+    }
+
+    @Test
+    public void testMixedScalarAndSubArrayElements() {
+        assertInvalid("[1,[2]]");
+        assertInvalid("[[1],2]");
+        assertInvalid("[[1],[[]]]");
+    }
+
+    @Test
+    public void testNestedEmptyArraysMustBeRectangular() {
+        assertInvalid("[[],[1]]");
+        assertInvalid("[[1],[]]");
+
+        try (DoubleArrayParser parser = new DoubleArrayParser()) {
+            parser.of("[[],[]]");
+            Assert.assertEquals(2, parser.getDimCount());
+            Assert.assertEquals(2, parser.getDimLen(0));
+            Assert.assertEquals(0, parser.getDimLen(1));
+            Assert.assertEquals(0, parser.length());
+        }
+    }
+
+    @Test
     public void testParseNull() {
         try (DoubleArrayParser parser = new DoubleArrayParser()) {
             parser.of(null);
@@ -75,12 +147,57 @@ public class DoubleArrayParserTest extends AbstractTest {
     }
 
     @Test
+    public void testParseNullElements() {
+        try (DoubleArrayParser parser = new DoubleArrayParser()) {
+            parser.of("[1.0, null, NULL, -2.5e2]", 1, true);
+
+            Assert.assertEquals(1, parser.getDimCount());
+            Assert.assertEquals(4, parser.getDimLen(0));
+            Assert.assertEquals(4, parser.length());
+            Assert.assertEquals(1.0, parser.getDouble(0), 0.0);
+            Assert.assertTrue(Double.isNaN(parser.getDouble(1)));
+            Assert.assertTrue(Double.isNaN(parser.getDouble(2)));
+            Assert.assertEquals(-250.0, parser.getDouble(3), 0.0);
+        }
+
+        // Only unquoted null is the array null literal. A quoted token is parsed as a number.
+        assertInvalid("[null]");
+        assertInvalid("[\"null\"]");
+    }
+
+    @Test
+    public void testRankLimit() {
+        String maxRankArray = "[".repeat(ColumnType.ARRAY_NDIMS_LIMIT)
+                + "1"
+                + "]".repeat(ColumnType.ARRAY_NDIMS_LIMIT);
+        try (DoubleArrayParser parser = new DoubleArrayParser()) {
+            parser.of(maxRankArray, ColumnType.ARRAY_NDIMS_LIMIT);
+            Assert.assertEquals(ColumnType.ARRAY_NDIMS_LIMIT, parser.getDimCount());
+            Assert.assertEquals(1, parser.length());
+        }
+
+        assertInvalid("[".repeat(ColumnType.ARRAY_NDIMS_LIMIT + 1)
+                + "1"
+                + "]".repeat(ColumnType.ARRAY_NDIMS_LIMIT + 1));
+    }
+
+    @Test
     public void testRepeatedParseWithDifferentLengthArrays() {
         try (DoubleArrayParser parser = new DoubleArrayParser()) {
             parser.of("[[1, 2], [3, 4]]");
             Assert.assertEquals(2, parser.getDimLen(0));
             parser.of("[[1, 2], [3, 4], [5, 6]]");
             Assert.assertEquals(3, parser.getDimLen(0));
+
+            try {
+                parser.of("[1,,2]");
+                Assert.fail();
+            } catch (IllegalArgumentException ignored) {
+            }
+            parser.of("[7,8]");
+            Assert.assertEquals(2, parser.length());
+            Assert.assertEquals(7.0, parser.getDouble(0), 0.0);
+            Assert.assertEquals(8.0, parser.getDouble(1), 0.0);
         }
     }
 
@@ -136,6 +253,26 @@ public class DoubleArrayParserTest extends AbstractTest {
             Assert.assertEquals(2, parser.getDouble(1), 0.0001);
             Assert.assertEquals(3.1, parser.getDouble(2), 0.0001);
             Assert.assertEquals(0.4, parser.getDouble(3), 0.0001);
+        }
+    }
+
+    private static void assertInvalid(String input) {
+        try (DoubleArrayParser parser = new DoubleArrayParser()) {
+            try {
+                parser.of(input);
+                Assert.fail("expected invalid array: " + input);
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+    }
+
+    private static void assertInvalid(String input, int expectedDimCount) {
+        try (DoubleArrayParser parser = new DoubleArrayParser()) {
+            try {
+                parser.of(input, expectedDimCount);
+                Assert.fail("expected invalid array: " + input + " [expectedDimCount=" + expectedDimCount + ']');
+            } catch (IllegalArgumentException ignored) {
+            }
         }
     }
 }

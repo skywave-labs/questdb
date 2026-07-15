@@ -42,6 +42,7 @@ import io.questdb.std.str.DirectUtf8Sink;
 public class TypeManager implements Mutable {
     private final ObjectPool<DateUtf8Adapter> dateAdapterPool;
     private final ObjectPool<DecimalAdapter> decimalAdapterPool;
+    private final DoubleArrayAdapter doubleArrayAdapter;
     private final SymbolAdapter indexedSymbolAdapter;
     private final InputFormatConfiguration inputFormatConfiguration;
     private final SymbolAdapter notIndexedSymbolAdapter;
@@ -50,6 +51,7 @@ public class TypeManager implements Mutable {
     private final StringAdapter stringAdapter;
     private final ObjectPool<TimestampAdapter> timestampAdapterPool;
     private final ObjectPool<TimestampUtf8Adapter> timestampUtf8AdapterPool;
+    private final DirectUtf16Sink utf16Sink;
     private final VarcharAdapter varcharAdapter;
 
     public TypeManager(
@@ -62,7 +64,9 @@ public class TypeManager implements Mutable {
         this.timestampUtf8AdapterPool = new ObjectPool<>(() -> new TimestampUtf8Adapter(utf16Sink), configuration.getTimestampAdapterPoolCapacity());
         this.timestampAdapterPool = new ObjectPool<>(TimestampAdapter::new, configuration.getTimestampAdapterPoolCapacity());
         this.decimalAdapterPool = new ObjectPool<>(() -> new DecimalAdapter(decimal256), configuration.getDecimalAdapterPoolCapacity());
+        this.doubleArrayAdapter = new DoubleArrayAdapter(utf16Sink, ColumnType.encodeArrayType(ColumnType.DOUBLE, 1));
         this.inputFormatConfiguration = configuration.getInputFormatConfiguration();
+        this.utf16Sink = utf16Sink;
         this.stringAdapter = new StringAdapter(utf16Sink);
         this.varcharAdapter = new VarcharAdapter(utf8Sink);
         this.indexedSymbolAdapter = new SymbolAdapter(utf16Sink, true);
@@ -149,6 +153,19 @@ public class TypeManager implements Mutable {
                 return FloatAdapter.INSTANCE;
             case ColumnType.DOUBLE:
                 return DoubleAdapter.INSTANCE;
+            case ColumnType.ARRAY:
+                if (columnType == ColumnType.ARRAY) {
+                    // The Web Console used ARRAY as a generic import type before it
+                    // preserved concrete element type and dimensionality.
+                    return doubleArrayAdapter;
+                }
+                if (ColumnType.decodeArrayElementType(columnType) == ColumnType.DOUBLE) {
+                    if (columnType == doubleArrayAdapter.getType()) {
+                        return doubleArrayAdapter;
+                    }
+                    return new DoubleArrayAdapter(utf16Sink, columnType);
+                }
+                throw CairoException.nonCritical().put("no adapter for type [id=").put(columnType).put(", name=").put(ColumnType.nameOf(columnType)).put(']');
             case ColumnType.STRING:
                 return stringAdapter;
             case ColumnType.SYMBOL:
@@ -239,6 +256,7 @@ public class TypeManager implements Mutable {
         probes.add(getTypeAdapter(ColumnType.INT));
         probes.add(getTypeAdapter(ColumnType.LONG));
         probes.add(getTypeAdapter(ColumnType.DOUBLE));
+        probes.add(doubleArrayAdapter);
         probes.add(getTypeAdapter(ColumnType.BOOLEAN));
         probes.add(getTypeAdapter(ColumnType.LONG256));
         probes.add(getTypeAdapter(ColumnType.UUID));

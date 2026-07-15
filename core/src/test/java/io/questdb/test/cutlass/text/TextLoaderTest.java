@@ -103,6 +103,117 @@ public class TextLoaderTest extends AbstractCairoTest {
     }
 
     @Test
+    public void testAutoDetectAndAppendDoubleArray() throws Exception {
+        assertNoLeak(textLoader -> {
+            configureLoaderDefaults(textLoader, (byte) ',');
+            textLoader.setForceHeaders(true);
+
+            playText(
+                    textLoader,
+                    """
+                            id,values
+                            1,"[1.0,2.0]"
+                            2,"[3.5,null,-4.25]"
+                            3,"null"
+                            4,
+                            """,
+                    1024,
+                    """
+                            id\tvalues
+                            1\t[1.0,2.0]
+                            2\t[3.5,null,-4.25]
+                            3\tnull
+                            4\tnull
+                            """,
+                    "{\"columnCount\":2,\"columns\":[{\"index\":0,\"name\":\"id\",\"type\":\"INT\"},{\"index\":1,\"name\":\"values\",\"type\":\"DOUBLE[]\"}],\"timestampIndex\":-1}",
+                    4,
+                    4
+            );
+        });
+    }
+
+    @Test
+    public void testMalformedDoubleArrayFallsBackToVarchar() throws Exception {
+        assertNoLeak(textLoader -> {
+            configureLoaderDefaults(textLoader, (byte) ',');
+            textLoader.setForceHeaders(true);
+
+            playText(
+                    textLoader,
+                    """
+                            arr
+                            "[1.0,2.0]"
+                            "[3.0,]"
+                            """,
+                    1024,
+                    """
+                            arr
+                            [1.0,2.0]
+                            [3.0,]
+                            """,
+                    "{\"columnCount\":1,\"columns\":[{\"index\":0,\"name\":\"arr\",\"type\":\"VARCHAR\"}],\"timestampIndex\":-1}",
+                    2,
+                    2
+            );
+        });
+    }
+
+    @Test
+    public void testManualSchemaAndAppendMultidimensionalDoubleArray() throws Exception {
+        assertNoLeak(textLoader -> {
+            configureLoaderDefaults(textLoader, (byte) ',');
+            textLoader.setForceHeaders(true);
+            playJson(textLoader, "[{\"name\":\"values\",\"type\":\"DOUBLE[][]\"}]");
+            textLoader.setState(TextLoader.ANALYZE_STRUCTURE);
+
+            playText(
+                    textLoader,
+                    """
+                            values
+                            "[[1.0,2.0],[3.0,4.0]]"
+                            "[[5.0,6.0],[7.0,8.0]]"
+                            """,
+                    1024,
+                    """
+                            values
+                            [[1.0,2.0],[3.0,4.0]]
+                            [[5.0,6.0],[7.0,8.0]]
+                            """,
+                    "{\"columnCount\":1,\"columns\":[{\"index\":0,\"name\":\"values\",\"type\":\"DOUBLE[][]\"}],\"timestampIndex\":-1}",
+                    2,
+                    2
+            );
+        });
+    }
+
+    @Test
+    public void testWebConsoleGenericArraySchemaAppendsToExistingTable() throws Exception {
+        assertNoLeak(textLoader -> {
+            execute("create table test (arr DOUBLE[][])");
+            configureLoaderDefaults(textLoader, (byte) ',');
+            textLoader.setForceHeaders(true);
+            playJson(textLoader, "[{\"name\":\"arr\",\"type\":\"ARRAY\"}]");
+            textLoader.setState(TextLoader.ANALYZE_STRUCTURE);
+
+            playText(
+                    textLoader,
+                    """
+                            arr
+                            "[[1.0,2.0],[3.0,4.0]]"
+                            """,
+                    1024,
+                    """
+                            arr
+                            [[1.0,2.0],[3.0,4.0]]
+                            """,
+                    "{\"columnCount\":1,\"columns\":[{\"index\":0,\"name\":\"arr\",\"type\":\"DOUBLE[][]\"}],\"timestampIndex\":-1}",
+                    1,
+                    1
+            );
+        });
+    }
+
+    @Test
     public void testAppendToTableColumnReorder() throws Exception {
         assertNoLeak(textLoader -> {
             final String expected1 = """

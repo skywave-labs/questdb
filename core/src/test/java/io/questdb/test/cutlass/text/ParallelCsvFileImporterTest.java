@@ -204,6 +204,50 @@ public class ParallelCsvFileImporterTest extends AbstractCairoTest {
     }
 
     @Test
+    public void testImportDoubleArraysAcrossWorkersAndPartitions() throws Exception {
+        executeWithPool(
+                4, 8, (CairoEngine engine, SqlCompiler compiler, SqlExecutionContext sqlExecutionContext) -> {
+                    execute(
+                            compiler,
+                            "create table array_import (ts timestamp, arr double[]) timestamp(ts) partition by day;",
+                            sqlExecutionContext
+                    );
+                    try (ParallelCsvFileImporter importer = new ParallelCsvFileImporter(engine, 4)) {
+                        importer.setMinChunkSize(1);
+                        importer.of(
+                                "array_import",
+                                "test-double-arrays.csv",
+                                1,
+                                PartitionBy.DAY,
+                                (byte) ',',
+                                "ts",
+                                "yyyy-MM-ddTHH:mm:ss.SSSSSSZ",
+                                true
+                        );
+                        importer.process(AllowAllSecurityContext.INSTANCE);
+                    }
+
+                    refreshTablesInBaseEngine();
+                    assertQuery("select ts, arr from array_import order by ts")
+                            .noLeakCheck()
+                            .timestamp("ts")
+                            .expectSize()
+                            .returns("""
+                                    ts\tarr
+                                    2026-01-01T00:00:00.000000Z\t[1.0,2.0]
+                                    2026-01-02T00:00:00.000000Z\t[3.0,null,4.0]
+                                    2026-01-03T00:00:00.000000Z\t[-5.5,6.25]
+                                    2026-01-04T00:00:00.000000Z\t[]
+                                    2026-01-05T00:00:00.000000Z\t[7.0,8.0,9.0]
+                                    2026-01-06T00:00:00.000000Z\t[10.5]
+                                    2026-01-07T00:00:00.000000Z\t[11.0,12.0]
+                                    2026-01-08T00:00:00.000000Z\t[13.0,null,14.0]
+                                    """);
+                }
+        );
+    }
+
+    @Test
     public void testImportAllTypesWithGaps() throws Exception {
         executeWithPool(
                 4, 8, (CairoEngine engine, SqlCompiler compiler, SqlExecutionContext sqlExecutionContext) -> {

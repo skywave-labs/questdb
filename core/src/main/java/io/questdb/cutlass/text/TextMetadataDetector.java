@@ -27,6 +27,7 @@ package io.questdb.cutlass.text;
 import io.questdb.cairo.ColumnType;
 import io.questdb.cutlass.text.types.TypeAdapter;
 import io.questdb.cutlass.text.types.TypeManager;
+import io.questdb.griffin.SqlKeywords;
 import io.questdb.log.Log;
 import io.questdb.log.LogFactory;
 import io.questdb.std.CharSequenceObjHashMap;
@@ -46,6 +47,7 @@ import java.io.Closeable;
 
 public class TextMetadataDetector implements CsvTextLexer.Listener, Mutable, Closeable {
     private static final Log LOG = LogFactory.getLog(TextMetadataDetector.class);
+    private final IntList _arrayNulls = new IntList();
     private final IntList _blanks = new IntList();
     private final IntList _histogram = new IntList();
     private final ObjList<CharSequence> columnNames = new ObjList<>();
@@ -75,6 +77,7 @@ public class TextMetadataDetector implements CsvTextLexer.Listener, Mutable, Clo
         tempSink.clear();
         columnNames.clear();
         uniqueColumnNames.clear();
+        _arrayNulls.clear();
         _blanks.clear();
         _histogram.clear();
         fieldCount = 0;
@@ -174,6 +177,9 @@ public class TextMetadataDetector implements CsvTextLexer.Listener, Mutable, Clo
             if (cs.size() == 0) {
                 _blanks.increment(i);
             }
+            if (SqlKeywords.isNullKeyword(cs)) {
+                _arrayNulls.increment(i);
+            }
             int offset = i * count;
             for (int k = 0; k < count; k++) {
                 final TypeAdapter probe = typeManager.getProbe(k);
@@ -203,10 +209,12 @@ public class TextMetadataDetector implements CsvTextLexer.Listener, Mutable, Clo
             boolean unprobed = true;
 
             for (int k = 0; k < probeCount; k++) {
-                if (_histogram.getQuick(k + offset) + blanks == count && blanks < count) {
+                final TypeAdapter probe = typeManager.getProbe(k);
+                final int arrayNulls = ColumnType.isArray(probe.getType()) ? _arrayNulls.getQuick(i) : 0;
+                if (_histogram.getQuick(k + offset) + blanks + arrayNulls == count && blanks + arrayNulls < count) {
                     unprobed = false;
-                    columnTypes.setQuick(i, typeManager.getProbe(k));
-                    if (allStrings && typeManager.getProbe(k).getType() != ColumnType.CHAR) {
+                    columnTypes.setQuick(i, probe);
+                    if (allStrings && probe.getType() != ColumnType.CHAR) {
                         allStrings = false;
                     }
                     break;
@@ -286,6 +294,7 @@ public class TextMetadataDetector implements CsvTextLexer.Listener, Mutable, Clo
 
     private void seedFields(int count) {
         this._histogram.setAll((fieldCount = count) * typeManager.getProbeCount(), 0);
+        this._arrayNulls.setAll(count, 0);
         this._blanks.setAll(count, 0);
         this.columnTypes.extendAndSet(count - 1, null);
         this.columnNames.setAll(count, "");
